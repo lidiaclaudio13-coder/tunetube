@@ -74,11 +74,17 @@ final class PlayerController: ObservableObject {
 
     private func loadCurrent(autoplay: Bool) {
         guard let current, let webView else { return }
-        webView.loadHTMLString(
-            Self.html(videoId: current.videoId, autoplay: autoplay),
-            baseURL: URL(string: "https://www.youtube.com")
-        )
-    }
+        // Player ospitato su GitHub Pages: origine HTTPS vera, altrimenti
+        // YouTube blocca l'incorporamento con errore 152-4.
+        var components = URLComponents(
+            string: "https://lidiaclaudio13-coder.github.io/tunetube/player.html"
+        )!
+        components.queryItems = [
+            URLQueryItem(name: "v", value: current.videoId),
+            URLQueryItem(name: "autoplay", value: autoplay ? "1" : "0")
+        ]
+        webView.load(URLRequest(url: components.url!))
+        }
 
     /// Chiamata dalla view quando la WKWebView e' pronta e c'e' gia' un brano.
     func attach(_ webView: WKWebView) {
@@ -86,38 +92,6 @@ final class PlayerController: ObservableObject {
         if current != nil { loadCurrent(autoplay: isPlaying) }
     }
 
-    static func html(videoId: String, autoplay: Bool) -> String {
-        """
-        <!DOCTYPE html>
-        <html>
-        <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>
-          html, body { margin:0; padding:0; background:#000; height:100%; }
-          #player { width:100%; height:100%; }
-        </style>
-        </head>
-        <body>
-        <div id="player"></div>
-        <script src="https://www.youtube.com/iframe_api"></script>
-        <script>
-          var player;
-          function onYouTubeIframeAPIReady() {
-            player = new YT.Player('player', {
-              videoId: '\(videoId)',
-              playerVars: { autoplay: \(autoplay ? 1 : 0), playsinline: 1, rel: 0, origin: 'https://www.youtube.com', widget_referrer: 'https://www.youtube.com' },
-              events: {
-                onStateChange: function(e) {
-                  window.webkit.messageHandlers.state.postMessage(e.data);
-                }
-              }
-            });
-          }
-        </script>
-        </body>
-        </html>
-        """
-    }
 }
 
 struct YouTubePlayerView: View {
