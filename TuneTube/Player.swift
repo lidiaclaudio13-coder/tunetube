@@ -105,7 +105,7 @@ final class PlayerController: ObservableObject {
           function onYouTubeIframeAPIReady() {
             player = new YT.Player('player', {
               videoId: '\(videoId)',
-              playerVars: { autoplay: \(autoplay ? 1 : 0), playsinline: 1, rel: 0 },
+              playerVars: { autoplay: \(autoplay ? 1 : 0), playsinline: 1, rel: 0, origin: 'https://www.youtube.com', widget_referrer: 'https://www.youtube.com' },
               events: {
                 onStateChange: function(e) {
                   window.webkit.messageHandlers.state.postMessage(e.data);
@@ -166,6 +166,7 @@ private struct WebViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         #endif
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
         #if os(iOS)
         webView.scrollView.isScrollEnabled = false
         #endif
