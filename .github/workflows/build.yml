@@ -38,6 +38,7 @@ jobs:
           mkdir -p dist/Payload
           cp -R build-ios/Build/Products/Release-iphoneos/TuneTube.app dist/Payload/
           cd dist && zip -qr TuneTube.ipa Payload && rm -rf Payload && cd ..
+          codesign --force --deep --sign - build-mac/Build/Products/Release/TuneTube.app
           ditto -c -k --keepParent \
             build-mac/Build/Products/Release/TuneTube.app \
             dist/TuneTube-mac.zip
