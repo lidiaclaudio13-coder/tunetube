@@ -10,7 +10,7 @@ struct TuneTubeApp: App {
             ContentView()
                 .environmentObject(library)
                 .environmentObject(player)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(.light)
         }
         #if os(macOS)
         .defaultSize(width: 1100, height: 720)
