@@ -32,6 +32,7 @@ struct YouTubeService {
             URLQueryItem(name: "part", value: "snippet"),
             URLQueryItem(name: "type", value: "video"),
             URLQueryItem(name: "videoEmbeddable", value: "true"),
+            URLQueryItem(name: "videoSyndicated", value: "true"),
             URLQueryItem(name: "maxResults", value: "25"),
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "key", value: apiKey)
