@@ -7,7 +7,7 @@ options:
 targets:
   TuneTube:
     type: application
-    destinations: [iOS, macOS]
+    supportedDestinations: [iOS, macOS]
     sources:
       - TuneTube
     settings:
