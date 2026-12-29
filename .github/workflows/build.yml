@@ -1,0 +1,51 @@
+name: Build TuneTube
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Installa XcodeGen
+        run: brew install xcodegen
+
+      - name: Genera progetto Xcode
+        run: xcodegen generate
+
+      - name: Build macOS
+        run: |
+          xcodebuild -project TuneTube.xcodeproj -scheme TuneTube \
+            -destination 'platform=macOS' \
+            -configuration Release \
+            -derivedDataPath build-mac \
+            CODE_SIGNING_ALLOWED=NO build
+
+      - name: Build iOS (non firmata, per AltStore)
+        run: |
+          xcodebuild -project TuneTube.xcodeproj -scheme TuneTube \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -derivedDataPath build-ios \
+            CODE_SIGNING_ALLOWED=NO build
+
+      - name: Impacchetta .app Mac e .ipa iPhone
+        run: |
+          mkdir -p dist/Payload
+          cp -R build-ios/Build/Products/Release-iphoneos/TuneTube.app dist/Payload/
+          cd dist && zip -qr TuneTube.ipa Payload && rm -rf Payload && cd ..
+          ditto -c -k --keepParent \
+            build-mac/Build/Products/Release/TuneTube.app \
+            dist/TuneTube-mac.zip
+          ls -lh dist
+
+      - name: Carica artefatti
+        uses: actions/upload-artifact@v4
+        with:
+          name: TuneTube-build
+          path: dist/
+          retention-days: 14
