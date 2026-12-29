@@ -406,7 +406,7 @@ struct SettingsView: View {
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     Text("LIMITI NOTI").font(Onda.mono()).foregroundStyle(Onda.muted)
-                    Text("Il player YouTube deve restare visibile: su iPhone niente riproduzione in background o a schermo spento, niente download offline. È un limite imposto da YouTube, non dall'app.")
+                    Text("Player nativo con stream audio da YouTube: background e schermata di blocco attivi. Lo stream usa l'API interna di YouTube, fuori dai termini ufficiali: se YouTube la cambia, la riproduzione può rompersi finché non aggiorniamo il client.")
                         .font(.caption).foregroundStyle(Onda.muted)
                 }
             }
@@ -427,10 +427,12 @@ struct BottomPlayerView: View {
         if let track = player.current {
             VStack(spacing: 0) {
                 if player.showNowPlaying {
-                    YouTubePlayerView()
-                        .frame(height: 240)
-                        .frame(maxWidth: .infinity)
-                        .background(Color.black)
+                    AsyncImage(url: URL(string: track.thumbnailURL)) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: { Onda.panel }
+                    .frame(height: 240)
+                    .frame(maxWidth: .infinity)
+                    .clipped()
                     if player.queue.count > 1 {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 0) {
@@ -454,11 +456,11 @@ struct BottomPlayerView: View {
                 }
 
                 HStack(spacing: 14) {
-                    if !player.showNowPlaying {
-                        YouTubePlayerView()
-                            .frame(width: 96, height: 54)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                    }
+                    AsyncImage(url: URL(string: track.thumbnailURL)) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: { Onda.panel }
+                    .frame(width: 54, height: 54)
+                    .clipped()
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
                             .font(.system(size: 14, weight: .semibold))
@@ -483,7 +485,7 @@ struct BottomPlayerView: View {
                     .disabled(!player.hasPrevious)
 
                     Button { player.togglePlayPause() } label: {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        Image(systemName: player.isLoading ? "hourglass" : (player.isPlaying ? "pause.fill" : "play.fill"))
                             .font(.system(size: 16, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(width: 44, height: 44)
@@ -508,6 +510,16 @@ struct BottomPlayerView: View {
             }
             .background(Onda.bg)
             .overlay(alignment: .top) { Divider().overlay(Onda.line) }
+            .overlay(alignment: .top) {
+                if let error = player.errorMessage {
+                    Text(error)
+                        .font(.caption).foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Color.red.opacity(0.9))
+                        .clipShape(Capsule())
+                        .offset(y: -34)
+                }
+            }
         }
     }
 }

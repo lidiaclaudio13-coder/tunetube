@@ -1,166 +1,285 @@
 import SwiftUI
-import WebKit
+import AVFoundation
+import MediaPlayer
+#if os(iOS)
+import UIKit
+#endif
 
-/// Player basato sull'IFrame Player ufficiale YouTube, sempre visibile.
-/// Limiti noti e accettati: niente riproduzione in background o a schermo
-/// spento su iPhone, niente download. E' il comportamento imposto da YouTube.
+/// Player nativo sviluppato per Onda: AVPlayer + stream audio ricavato
+/// dall'API interna di YouTube (InnerTube, client ANDROID_VR).
+/// Vantaggi: background, schermata di blocco, controlli remoti.
+/// Limite noto: fuori dai termini ufficiali YouTube e fragile, se YouTube
+/// cambia l'API interna va aggiornato il client qui sotto.
 @MainActor
 final class PlayerController: ObservableObject {
-    @Published var current: Track?
-    @Published var queue: [Track] = []
-    @Published var isPlaying = false
+    @Published private(set) var current: Track?
+    @Published private(set) var queue: [Track] = []
+    @Published private(set) var isPlaying = false
+    @Published private(set) var isLoading = false
     @Published var showNowPlaying = false
+    @Published var errorMessage: String?
 
-    private(set) var currentIndex = 0
-    weak var webView: WKWebView?
+    private var player: AVPlayer?
+    private var endObserver: NSObjectProtocol?
+    private weak var library: LibraryStore?
 
-    var hasNext: Bool { currentIndex + 1 < queue.count }
-    var hasPrevious: Bool { currentIndex > 0 }
+    var hasNext: Bool {
+        guard let current, let index = queue.firstIndex(of: current) else { return false }
+        return index < queue.count - 1
+    }
+    var hasPrevious: Bool {
+        guard let current, let index = queue.firstIndex(of: current) else { return false }
+        return index > 0
+    }
+
+    init() {
+        setupRemoteCommands()
+    }
 
     func play(_ track: Track, in tracks: [Track], library: LibraryStore) {
         queue = tracks
-        currentIndex = tracks.firstIndex { $0.videoId == track.videoId } ?? 0
-        current = track
-        isPlaying = true
+        self.library = library
         library.addRecent(track)
-        loadCurrent(autoplay: true)
+        Task { await load(track) }
     }
 
     func enqueue(_ track: Track) {
         if current == nil {
             queue = [track]
-            currentIndex = 0
-            current = track
-            loadCurrent(autoplay: false)
-        } else if !queue.contains(where: { $0.videoId == track.videoId }) {
+            Task { await load(track) }
+        } else if !queue.contains(track) {
             queue.append(track)
         }
     }
 
     func next(library: LibraryStore) {
-        guard hasNext else { isPlaying = false; return }
-        currentIndex += 1
-        current = queue[currentIndex]
-        isPlaying = true
-        if let current { library.addRecent(current) }
-        loadCurrent(autoplay: true)
+        guard let current, let index = queue.firstIndex(of: current),
+              index < queue.count - 1 else { return }
+        let track = queue[index + 1]
+        library.addRecent(track)
+        Task { await load(track) }
     }
 
     func previous(library: LibraryStore) {
-        guard hasPrevious else { return }
-        currentIndex -= 1
-        current = queue[currentIndex]
-        isPlaying = true
-        if let current { library.addRecent(current) }
-        loadCurrent(autoplay: true)
+        guard let current, let index = queue.firstIndex(of: current),
+              index > 0 else { return }
+        let track = queue[index - 1]
+        library.addRecent(track)
+        Task { await load(track) }
     }
 
     func togglePlayPause() {
-        let js = isPlaying ? "player.pauseVideo();" : "player.playVideo();"
-        webView?.evaluateJavaScript(js)
-        isPlaying.toggle()
-    }
-
-    func handleStateChange(_ state: Int, library: LibraryStore) {
-        // Stati IFrame API: -1 non iniziato, 0 finito, 1 in riproduzione,
-        // 2 in pausa, 3 buffering, 5 in coda.
-        switch state {
-        case 0: next(library: library)
-        case 1: isPlaying = true
-        case 2: isPlaying = false
-        default: break
+        guard let player else { return }
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.play()
+            isPlaying = true
         }
+        updateNowPlaying()
     }
 
-    private func loadCurrent(autoplay: Bool) {
-        guard let current, let webView else { return }
-        // Player ospitato su GitHub Pages: origine HTTPS vera, altrimenti
-        // YouTube blocca l'incorporamento con errore 152-4.
-        var components = URLComponents(
-            string: "https://lidiaclaudio13-coder.github.io/tunetube/player.html"
-        )!
-        components.queryItems = [
-            URLQueryItem(name: "v", value: current.videoId),
-            URLQueryItem(name: "autoplay", value: autoplay ? "1" : "0")
+    private func load(_ track: Track) async {
+        current = track
+        isLoading = true
+        errorMessage = nil
+        do {
+            let streamURL = try await InnerTube.audioStreamURL(videoId: track.videoId)
+            guard current?.videoId == track.videoId else { return }
+            let item = AVPlayerItem(url: streamURL)
+            if let endObserver {
+                NotificationCenter.default.removeObserver(endObserver)
+            }
+            endObserver = NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.didPlayToEndTimeNotification,
+                object: item, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, let library = self.library else { return }
+                    if self.hasNext {
+                        self.next(library: library)
+                    } else {
+                        self.isPlaying = false
+                        self.updateNowPlaying()
+                    }
+                }
+            }
+            if player == nil {
+                player = AVPlayer(playerItem: item)
+            } else {
+                player?.replaceCurrentItem(with: item)
+            }
+            activateAudioSession()
+            player?.play()
+            isPlaying = true
+            updateNowPlaying()
+        } catch {
+            errorMessage = "Impossibile riprodurre: \(error.localizedDescription)"
+            isPlaying = false
+        }
+        isLoading = false
+    }
+
+    private func activateAudioSession() {
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
+    }
+
+    private func updateNowPlaying() {
+        guard let current else { return }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: current.title,
+            MPMediaItemPropertyArtist: current.channel,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
-        webView.load(URLRequest(url: components.url!))
+        if let player, let item = player.currentItem {
+            let duration = item.duration.seconds
+            if duration.isFinite {
+                info[MPMediaItemPropertyPlaybackDuration] = duration
+            }
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = player.currentTime().seconds
         }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
 
-    /// Chiamata dalla view quando la WKWebView e' pronta e c'e' gia' un brano.
-    func attach(_ webView: WKWebView) {
-        self.webView = webView
-        if current != nil { loadCurrent(autoplay: isPlaying) }
-    }
-
-}
-
-struct YouTubePlayerView: View {
-    @EnvironmentObject var player: PlayerController
-    @EnvironmentObject var library: LibraryStore
-
-    var body: some View {
-        WebViewRepresentable(player: player, library: library)
-            .background(Color.black)
-    }
-}
-
-private struct WebViewRepresentable {
-    let player: PlayerController
-    let library: LibraryStore
-
-    final class Coordinator: NSObject, WKScriptMessageHandler {
-        let player: PlayerController
-        let library: LibraryStore
-
-        init(player: PlayerController, library: LibraryStore) {
-            self.player = player
-            self.library = library
-        }
-
-        func userContentController(
-            _ userContentController: WKUserContentController,
-            didReceive message: WKScriptMessage
-        ) {
-            guard let state = message.body as? Int else { return }
-            Task { @MainActor in
-                player.handleStateChange(state, library: library)
+        if let url = URL(string: current.thumbnailURL) {
+            Task {
+                if let (data, _) = try? await URLSession.shared.data(from: url) {
+                    #if os(iOS)
+                    if let image = UIImage(data: data) {
+                        let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                        var updated = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+                        updated[MPMediaItemPropertyArtwork] = artwork
+                        MPNowPlayingInfoCenter.default().nowPlayingInfo = updated
+                    }
+                    #elseif os(macOS)
+                    if let image = NSImage(data: data) {
+                        let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                        var updated = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+                        updated[MPMediaItemPropertyArtwork] = artwork
+                        MPNowPlayingInfoCenter.default().nowPlayingInfo = updated
+                    }
+                    #endif
+                }
             }
         }
     }
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(player: player, library: library)
-    }
-
-    func makeWebView(coordinator: Coordinator) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.userContentController.add(coordinator, name: "state")
-        #if os(iOS)
-        config.allowsInlineMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = []
-        #endif
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
-        #if os(iOS)
-        webView.scrollView.isScrollEnabled = false
-        #endif
-        Task { @MainActor in player.attach(webView) }
-        return webView
+    private func setupRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.isPlaying else { return }
+                self.togglePlayPause()
+            }
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isPlaying else { return }
+                self.togglePlayPause()
+            }
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let library = self.library else { return }
+                self.next(library: library)
+            }
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let library = self.library else { return }
+                self.previous(library: library)
+            }
+            return .success
+        }
     }
 }
 
-#if os(iOS)
-extension WebViewRepresentable: UIViewRepresentable {
-    func makeUIView(context: Context) -> WKWebView {
-        makeWebView(coordinator: context.coordinator)
+/// Client InnerTube minimo: chiede al player interno di YouTube gli stream
+/// del video fingendosi il client VR Android, che restituisce URL audio
+/// diretti senza firma.
+enum InnerTube {
+    enum InnerTubeError: LocalizedError {
+        case notPlayable(String)
+        case noAudioStream
+        case badResponse
+
+        var errorDescription: String? {
+            switch self {
+            case .notPlayable(let reason): return reason
+            case .noAudioStream: return "Nessuno stream audio disponibile per questo video."
+            case .badResponse: return "Risposta non valida da YouTube."
+            }
+        }
     }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
-}
-#else
-extension WebViewRepresentable: NSViewRepresentable {
-    func makeNSView(context: Context) -> WKWebView {
-        makeWebView(coordinator: context.coordinator)
+
+    static func audioStreamURL(videoId: String) async throws -> URL {
+        var request = URLRequest(
+            url: URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!
+        )
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(
+            "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            forHTTPHeaderField: "User-Agent"
+        )
+        request.setValue("28", forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue("1.60.19", forHTTPHeaderField: "X-YouTube-Client-Version")
+
+        let body: [String: Any] = [
+            "videoId": videoId,
+            "context": [
+                "client": [
+                    "clientName": "ANDROID_VR",
+                    "clientVersion": "1.60.19",
+                    "deviceMake": "Oculus",
+                    "deviceModel": "Quest 3",
+                    "androidSdkVersion": 32,
+                    "osName": "Android",
+                    "osVersion": "12L",
+                    "hl": "it",
+                    "gl": "IT"
+                ]
+            ],
+            "playbackContext": [
+                "contentPlaybackContext": ["html5Preference": "HTML5_PREF_WANTS"]
+            ],
+            "racyCheckOk": true,
+            "contentCheckOk": true
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, _) = try await URLSession.shared.data(for: request)
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw InnerTubeError.badResponse
+        }
+
+        if let status = json["playabilityStatus"] as? [String: Any],
+           let state = status["status"] as? String, state != "OK" {
+            let reason = status["reason"] as? String ?? "Video non riproducibile (\(state))."
+            throw InnerTubeError.notPlayable(reason)
+        }
+
+        guard let streaming = json["streamingData"] as? [String: Any],
+              let formats = streaming["adaptiveFormats"] as? [[String: Any]] else {
+            throw InnerTubeError.noAudioStream
+        }
+
+        let audio = formats.filter {
+            ($0["mimeType"] as? String)?.hasPrefix("audio/mp4") == true && $0["url"] != nil
+        }
+        let best = audio.max {
+            (($0["bitrate"] as? Int) ?? 0) < (($1["bitrate"] as? Int) ?? 0)
+        }
+        guard let urlString = best?["url"] as? String,
+              let url = URL(string: urlString) else {
+            throw InnerTubeError.noAudioStream
+        }
+        return url
     }
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
 }
-#endif
